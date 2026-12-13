@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 앱 파일을 저장해 둠. 파일을 바꿔 올릴 때는 VERSION 숫자를 올려 주세요.
-const VERSION = 'sinchon-roster-4';
+const VERSION = 'sinchon-roster-5';
 const FILES = ["./", "./index.html", "./duty.html", "./manifest.webmanifest", "./manifest-duty.webmanifest", "./apple-touch-icon.png", "./duty-apple-touch-icon.png", "./duty-icon-192.png", "./duty-icon-512.png", "./duty-icon-maskable-512.png", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png"];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -111,6 +111,11 @@ table.tt{width:100%;border-collapse:collapse;margin-top:8px}
 .rocnt{display:block;padding:7px 10px;border-radius:8px;font-weight:700}
 .rocnt.ok{background:#e4edff}.rocnt.need{background:#fff1d6;color:#a5600a}.rocnt.noel,.rocnt.nobody{color:var(--muted);font-weight:400}
 .romemo{color:#5a4a20;font-size:13px}
+.syncpill{width:100%;font-size:12px;color:var(--muted);margin-top:-4px}
+.syncpill b{font-weight:600}.syncpill.ok b{color:#1d8a5b}.syncpill.err b{color:#c62f27}.syncpill.busy b{color:var(--accent)}
+#syncPanel input[type=text],#syncPanel input[type=password]{width:100%;margin:4px 0 8px}
+#syncPanel label{font-size:13px;font-weight:600}
+#syncPanel .codebox{width:100%;font-family:ui-monospace,monospace;font-size:11px;min-height:70px}
 .subtabs{display:flex;gap:6px;margin-bottom:10px}
 .mepick .pchip.ex2{background:#fff}
 .metl tbody th{width:72px}
@@ -180,6 +185,7 @@ table.tt{width:100%;border-collapse:collapse;margin-top:8px}
 <header>
   <div class="tabs" id="mainTabs"><button data-t="roster">근무표</button><button data-t="duty">업무분장</button></div>
   <h1 id="title">근무표</h1>
+  <div id="syncPill" class="syncpill" hidden></div>
   <div class="bar seg" id="viewTabs"></div>
   <div class="bar">
     <button id="prev">◀</button>
@@ -236,6 +242,10 @@ table.tt{width:100%;border-collapse:collapse;margin-top:8px}
     </div>
   </details>
   </div>
+  <details id="syncBox">
+    <summary>실시간 공유 (구글 시트)</summary>
+    <div class="panel" id="syncPanel"></div>
+  </details>
   <details id="shareBox">
     <summary>데이터 파일로 공유</summary>
     <div class="panel">
@@ -278,6 +288,7 @@ const SEED = {"store": "신촌점", "year": 2026, "month": 12, "staff": [], "shi
 
 function load(){ try { const s = JSON.parse(localStorage.getItem(KEY)); return s && s.staff ? s : null; } catch(e){ return null; } }
 let savedTab = null;
+var syncApplying = false;
 function save(force){
   try {
     if (RO && !force){
@@ -287,6 +298,7 @@ function save(force){
     }
     localStorage.setItem(KEY, JSON.stringify(DUTY_ONLY ? Object.assign({}, S, {tab: savedTab || 'roster'}) : S));
   } catch(e){}
+  if (!RO && !syncApplying && typeof schedulePush === 'function') schedulePush();
 }
 const DEF_HOURS = {오전:[9,18], 오후:[13,22], 중간:[11,15], 오전1:[10,19], 오후1:[12,21], 오전반차:[9,14,13,18], 오후반차:[13,18,17,22],
   '오전반차(오전)':[9,14], '오전반차(오후)':[13,18], '오후반차(오전)':[13,18], '오후반차(오후)':[17,22]};
@@ -609,7 +621,7 @@ function statusFor(dates){
     if (miss) (countD('leave', dt) > 0 ? lvs : short).push(dt);
   });
   const f = a => a.map(dt => curView() === 'month' ? dt.getDate() : `${dt.getMonth()+1}/${dt.getDate()}`).join(', ');
-  if (!S.staff.length) { st.textContent = '아직 데이터가 없어요. 위 [데이터 파일로 공유]에서 데이터 파일을 불러오거나, 직원을 추가하세요.'; st.className = 'status bad'; }
+  if (!S.staff.length) { st.textContent = '아직 데이터가 없어요. 위 [실시간 공유]로 연결하거나 [데이터 파일로 공유]에서 데이터 파일을 불러오세요.'; st.className = 'status bad'; }
   else if (!filled) { st.textContent = '비어 있습니다. [자동 배정]을 누르면 고정 휴무와 교대 순서에 맞춰 채웁니다.'; st.className = 'status'; }
   else if (short.length || lvs.length){
     st.textContent = [short.length ? `인원 부족: ${f(short)}일` : '', lvs.length ? `휴가로 빠진 날: ${f(lvs)}일` : ''].filter(Boolean).join(' · ');
@@ -864,7 +876,7 @@ function dutyStatus(dates){
     if (x.cls === 'need') need++; if (x.cls === 'noel') noel++; if (x.c) hours[x.c] = (hours[x.c] || 0) + 1; });
     S.tasks.forEach(t => { if (taskSlot(dt, t).cls === 'need') tneed++; }); });
   const st = $('status');
-  if (!S.staff.length) { st.textContent = '아직 데이터가 없어요. 위 [데이터 파일로 공유]에서 근무표 데이터 파일을 불러오세요.'; st.className = 'status bad'; return; }
+  if (!S.staff.length) { st.textContent = '아직 데이터가 없어요. 위 [실시간 공유]에 연결 코드를 넣거나 [데이터 파일로 공유]에서 데이터 파일을 불러오세요.'; st.className = 'status bad'; return; }
   const parts = [];
   if (need) parts.push(`카운터 빈 시간 ${need}개`);
   if (noel) parts.push(`분장 가능 인원 없는 시간 ${noel}개`);
@@ -1279,13 +1291,202 @@ $('undoImport').onclick = () => {
   save(true); renderAll(); renderShareInfo();
 };
 
+// ---------- 실시간 공유 (구글 시트 + Apps Script) ----------
+var SKEY = KEY + '-sync', SY = {}, syncState = '', pushTimer = null, syncQ = Promise.resolve(), syncTimer = null;
+try { SY = JSON.parse(localStorage.getItem(SKEY)) || {}; } catch(e){ SY = {}; }
+function saveSync(){ try { localStorage.setItem(SKEY, JSON.stringify(SY)); } catch(e){} }
+const connected = () => !!(SY.url && (SY.vk || SY.ek));
+const canEdit = () => !RO && !!SY.ek;
+const VIEW_FIELDS = ['tab','view','dview','dsub','me','cursor','year','month','lastImport','lastExport'];
+function payload(){ const d = JSON.parse(JSON.stringify(S)); VIEW_FIELDS.forEach(k => delete d[k]); return d; }
+const deviceLabel = () => (matchMedia('(pointer:coarse)').matches ? '휴대폰' : 'PC');
+function encodeCode(o){ return 'SCR1:' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))); }
+function decodeCode(t){ try { t = String(t).trim(); if (!t.startsWith('SCR1:')) return null; return JSON.parse(decodeURIComponent(escape(atob(t.slice(5))))); } catch(e){ return null; } }
+async function api(body, url){
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const r = await fetch(url || SY.url, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body), redirect:'follow', signal: ctl.signal});
+    const j = await r.json();
+    return j;
+  } finally { clearTimeout(tm); }
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function merge3(b, l, r){
+  // 3방향 병합: 이 기기에서 바꾼 칸은 이 기기 값, 다른 기기에서 바꾼 칸은 그쪽 값
+  if (same(l, b)) return r;
+  if (same(r, b) || same(l, r)) return l;
+  const obj = x => x && typeof x === 'object' && !Array.isArray(x);
+  if (Array.isArray(l) && Array.isArray(r) && Array.isArray(b) && l.length === r.length && b.length === l.length) return l.map((_, i) => merge3(b[i], l[i], r[i]));
+  if (obj(l) && obj(r)){
+    const bb = obj(b) ? b : {}, o = {};
+    new Set([...Object.keys(l), ...Object.keys(r)]).forEach(k => { const v = merge3(bb[k], l[k], r[k]); if (v !== undefined) o[k] = v; });
+    return o;
+  }
+  return l;
+}
+function applyData(d){
+  const keep = {}; VIEW_FIELDS.forEach(k => { if (S[k] !== undefined) keep[k] = S[k]; });
+  syncApplying = true;
+  try {
+    S = migrate(Object.assign(JSON.parse(JSON.stringify(d)), keep));
+    if (DUTY_ONLY) S.tab = 'duty';
+    splitOldHalfDays(); save(true);
+  } finally { syncApplying = false; }
+  renderAll(); renderShareInfo();
+}
+function fmtClock(t){ if (!t) return ''; const d = new Date(t), n = new Date(); const md = d.toDateString() === n.toDateString() ? '' : `${d.getMonth()+1}/${d.getDate()} `; return `${md}${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function setSyncState(st){ syncState = st; renderSyncPill(); }
+function renderSyncPill(){
+  const el = $('syncPill');
+  if (!connected()) { el.hidden = true; return; }
+  el.hidden = false;
+  const dirty = canEdit() && SY.base && JSON.stringify(payload()) !== SY.base;
+  let t, c;
+  if (syncState === 'saving') { t = '<b>● 저장 중…</b>'; c = 'busy'; }
+  else if (syncState === 'sync') { t = '<b>● 확인 중…</b>'; c = 'busy'; }
+  else if (syncState === 'err') { t = `<b>● 연결 안 됨</b> · 마지막 동기화 ${fmtClock(SY.at) || '-'}${dirty ? ' · 고친 내용은 이 기기에 보관 중(연결되면 자동 저장)' : ''}`; c = 'err'; }
+  else { t = `<b>● 실시간 공유 중</b> · ${fmtClock(SY.at)} 확인${SY.upAt ? ` · 마지막 수정 ${fmtClock(SY.upAt)}${SY.by ? ' (' + esc(SY.by) + ')' : ''}` : ''}`; c = 'ok'; }
+  el.className = 'syncpill ' + c; el.innerHTML = t;
+}
+function enqueue(fn){ syncQ = syncQ.then(fn).catch(err => { SY.err = String(err && err.message || err); saveSync(); setSyncState('err'); }); return syncQ; }
+async function doPull(){
+  if (!connected()) return;
+  setSyncState('sync');
+  const r = await api({action:'get', key: SY.ek || SY.vk, since: SY.rev || 0});
+  if (!r || !r.ok) throw new Error(r && r.error || 'no_response');
+  if (!r.unchanged){
+    if (r.data == null){ if (canEdit()) { SY.rev = r.rev; SY.base = ''; await doPush(); } }
+    else {
+      const local = JSON.stringify(payload());
+      if (canEdit() && SY.base && local !== SY.base){
+        const merged = merge3(JSON.parse(SY.base), JSON.parse(local), r.data);
+        SY.rev = r.rev; SY.base = JSON.stringify(r.data); applyData(merged);
+        await doPush();
+      } else { SY.rev = r.rev; SY.base = JSON.stringify(r.data); applyData(r.data); }
+    }
+  }
+  SY.at = Date.now(); if (r.updatedAt) SY.upAt = r.updatedAt; if (r.by !== undefined) SY.by = r.by; SY.err = '';
+  saveSync();
+  // 오프라인 등으로 아직 못 올린 수정이 있으면 이어서 저장
+  if (canEdit() && JSON.stringify(payload()) !== SY.base) await doPush();
+  setSyncState('ok');
+}
+async function doPush(tries){
+  if (!canEdit() || !connected()) return;
+  const data = payload(), str = JSON.stringify(data);
+  if (str === SY.base) { setSyncState('ok'); return; }
+  setSyncState('saving');
+  const r = await api({action:'put', key: SY.ek, baseRev: SY.rev || 0, data, by: '근무표 앱 ' + deviceLabel()});
+  if (r && r.ok){ SY.rev = r.rev; SY.base = str; SY.at = Date.now(); SY.upAt = r.updatedAt; SY.by = '근무표 앱 ' + deviceLabel(); SY.err = ''; saveSync(); setSyncState('ok'); return; }
+  if (r && r.error === 'conflict' && (tries || 0) < 3){
+    // 다른 기기에서 먼저 저장함 → 합쳐서 다시 저장
+    const merged = merge3(SY.base ? JSON.parse(SY.base) : {}, data, r.data || {});
+    SY.rev = r.rev; SY.base = JSON.stringify(r.data); SY.upAt = r.updatedAt; SY.by = r.by;
+    applyData(merged);
+    return doPush((tries || 0) + 1);
+  }
+  throw new Error(r && r.error || 'save_failed');
+}
+function schedulePush(){
+  if (!canEdit() || !connected()) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => enqueue(doPush), 1200);
+  renderSyncPill();
+}
+function startSyncLoop(){
+  clearInterval(syncTimer);
+  if (!connected()) return;
+  syncTimer = setInterval(() => { if (!document.hidden) enqueue(doPull); }, 30000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && connected()) enqueue(doPull); });
+window.addEventListener('online', () => { if (connected()) enqueue(doPull); });
+
+function renderSyncPanel(){
+  const p = $('syncPanel');
+  if (connected()){
+    const role = canEdit() ? '수정 가능(근무표 앱)' : '보기 전용';
+    p.innerHTML = `<div class="muted" style="margin-bottom:8px">구글 시트에 연결되어 있어요 · ${role}. ${canEdit() ? '고칠 때마다 자동 저장되고' : '30초마다, 그리고 앱을 다시 열 때'} 다른 기기의 변경 내용을 받아와요.</div>
+      <div class="bar">
+        <button class="primary" id="syncNow">지금 동기화</button>
+        ${canEdit() ? '<button id="copyStaffCode">직원용 연결 코드 복사</button><button id="copyEditCode">내 다른 기기용 코드 복사</button>' : ''}
+        <button class="danger" id="syncOff">연결 끊기</button>
+      </div>
+      <div class="muted" id="syncErr" style="margin-top:8px;color:#c62f27">${SY.err ? '최근 오류: ' + esc(SY.err) : ''}</div>`;
+  } else if (RO){
+    p.innerHTML = `<div class="muted" style="margin-bottom:8px">점장님께 받은 <b>연결 코드</b>를 붙여 넣으면 근무표가 바뀔 때마다 자동으로 최신 내용이 보여요.</div>
+      <textarea class="codebox" id="codeIn" placeholder="SCR1:로 시작하는 연결 코드"></textarea>
+      <button class="primary" id="syncConnect">연결</button>`;
+  } else {
+    p.innerHTML = `<div class="muted" style="margin-bottom:8px">구글 시트에 만든 서버 주소와 코드를 넣으세요. 설정 방법은 안내 파일을 참고하세요. 다른 기기에서 받은 연결 코드가 있으면 그것만 붙여 넣어도 돼요.</div>
+      <label>연결 코드 (있으면)</label><textarea class="codebox" id="codeIn" placeholder="SCR1:로 시작하는 코드"></textarea>
+      <label>서버 주소 (웹 앱 URL)</label><input type="text" id="urlIn" placeholder="https://script.google.com/macros/s/.../exec">
+      <label>보기 코드</label><input type="text" id="vkIn" autocomplete="off">
+      <label>수정 비밀번호</label><input type="password" id="ekIn" autocomplete="off">
+      <button class="primary" id="syncConnect">연결</button>`;
+  }
+}
+async function connectFlow(){
+  let url, vk, ek;
+  const code = decodeCode(($('codeIn') || {}).value || '');
+  if (($('codeIn') || {}).value && !code) { alert('연결 코드가 올바르지 않아요. SCR1:부터 끝까지 그대로 붙여 넣어 주세요.'); return; }
+  if (code){ url = code.u; vk = code.k || ''; ek = code.e || ''; }
+  if (!RO){
+    url = ($('urlIn').value.trim()) || url; vk = ($('vkIn').value.trim()) || vk; ek = ($('ekIn').value.trim()) || ek;
+  } else ek = '';
+  if (!url || !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(url)) { alert('서버 주소(https://로 시작)를 확인해 주세요.'); return; }
+  if (!RO && !ek) { alert('근무표 앱은 수정 비밀번호가 필요해요. 보기만 하려면 업무분장 앱에서 연결하세요.'); return; }
+  const btn = $('syncConnect'); btn.disabled = true; btn.textContent = '연결 중…';
+  try {
+    const chk = await api({action:'check', key: ek || vk}, url);
+    if (!chk || !chk.ok) throw new Error(chk && chk.error || 'no_response');
+    if (!RO && chk.role !== 'edit') { alert('수정 비밀번호가 맞지 않아요.'); return; }
+    if (RO && chk.role === 'none') { alert('연결 코드의 보기 코드가 맞지 않아요. 점장님께 새 코드를 받아 주세요.'); return; }
+    const g = await api({action:'get', key: ek || vk}, url);
+    if (!g || !g.ok) throw new Error(g && g.error || 'no_response');
+    if (g.data == null){
+      if (RO) { alert('서버가 아직 비어 있어요. 근무표 앱에서 먼저 연결해 주세요.'); return; }
+      if (!S.staff.length) { alert('서버도 이 기기도 비어 있어요. 먼저 데이터 파일을 불러온 뒤 연결해 주세요.'); return; }
+      if (!confirm('서버가 비어 있어요. 이 기기의 근무표를 서버에 올리고 공유를 시작할까요?')) return;
+      SY = {url, vk, ek, rev: g.rev || 0, base: ''}; saveSync();
+      await doPush();
+    } else {
+      if (S.staff.length && !confirm(`서버에 저장된 근무표(마지막 수정 ${fmtClock(g.updatedAt) || '-'})로 이 기기 내용을 바꿀까요?\n지금 내용은 [불러오기 되돌리기]로 되돌릴 수 있게 보관해 둘게요.`)) return;
+      try { localStorage.setItem(BKEY, JSON.stringify(S)); } catch(e){}
+      SY = {url, vk, ek, rev: g.rev, base: JSON.stringify(g.data), upAt: g.updatedAt, by: g.by};
+      applyData(g.data);
+    }
+    SY.at = Date.now(); SY.err = ''; saveSync(); setSyncState('ok');
+    startSyncLoop(); renderSyncPanel(); $('syncBox').open = false;
+    alert('연결됐어요. 이제 변경 내용이 자동으로 공유돼요.');
+  } catch(err){
+    alert('서버에 연결하지 못했어요. 주소가 맞는지, 배포할 때 액세스 권한을 \'모든 사용자\'로 했는지 확인해 주세요.\n(' + (err.message || err) + ')');
+  } finally { if ($('syncConnect')) { $('syncConnect').disabled = false; $('syncConnect').textContent = '연결'; } }
+}
+async function copyText(t, what){
+  try { await navigator.clipboard.writeText(t); alert(`${what}를 복사했어요. 카톡 등에 붙여 넣어 보내세요.`); }
+  catch(e){ prompt(`${what} (길게 눌러 복사하세요)`, t); }
+}
+$('syncPanel').addEventListener('click', e => {
+  const id = e.target.id;
+  if (id === 'syncConnect') connectFlow();
+  else if (id === 'syncNow') enqueue(async () => { await doPull(); await doPush(); renderSyncPanel(); });
+  else if (id === 'copyStaffCode') copyText(encodeCode({u: SY.url, k: SY.vk}), '직원용 연결 코드');
+  else if (id === 'copyEditCode'){ if (confirm('수정 비밀번호가 들어 있는 코드예요. 본인 기기(근무표 앱)에만 쓰세요. 복사할까요?')) copyText(encodeCode({u: SY.url, k: SY.vk, e: SY.ek}), '수정용 연결 코드'); }
+  else if (id === 'syncOff'){
+    if (!confirm('실시간 공유 연결을 끊을까요? 이 기기의 내용은 그대로 남아요.')) return;
+    SY = {}; saveSync(); clearInterval(syncTimer); renderSyncPanel(); renderSyncPill();
+  }
+});
+
 splitOldHalfDays();
 renderAll();
 renderShareInfo();
-if (!S.staff.length) $('shareBox').open = true;
+renderSyncPanel(); renderSyncPill();
+if (connected()) { startSyncLoop(); enqueue(doPull); }
+if (!S.staff.length && !connected()) $('syncBox').open = true;
 if (RO){
   // 근무표 앱에서 바뀐 내용을 다시 읽어 옴 (같은 휴대폰에 둘 다 설치한 경우)
-  const reloadFromStore = () => { const n = load(); if (!n) return; const v = {dview: S.dview, cursor: S.cursor};
+  const reloadFromStore = () => { const n = load(); if (!n) return; const v = {dview: S.dview, cursor: S.cursor, dsub: S.dsub, me: S.me};
     savedTab = n.tab; S = migrate(n); Object.assign(S, v); S.tab = 'duty'; render(); renderShareInfo(); };
   window.addEventListener('storage', e => { if (e.key === KEY) reloadFromStore(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadFromStore(); });

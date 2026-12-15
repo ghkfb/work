@@ -1,50 +1,20 @@
-// 업무일지 서비스 워커: 앱 화면을 저장해 두어 인터넷이 약해도 빠르게 열리게 합니다.
-// 앱 파일을 고친 뒤 다시 올릴 때는 아래 버전 숫자를 하나 올려 주세요.
-const VERSION = 'worklog-v3';
-const SHELL = ['./', 'index.html', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'logo.webp'];
-
+// 오프라인에서도 열리도록 앱 파일을 저장해 둠. 파일을 바꿔 올릴 때는 VERSION 숫자를 올려 주세요.
+const VERSION = 'sinchon-roster-7';
+const FILES = ["./", "./index.html", "./duty.html", "./manifest.webmanifest", "./manifest-duty.webmanifest", "./apple-touch-icon.png", "./duty-apple-touch-icon.png", "./duty-icon-192.png", "./duty-icon-512.png", "./duty-icon-maskable-512.png", "./icon-192.png", "./icon-512.png", "./icon-maskable-512.png"];
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
-
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
-
 self.addEventListener('fetch', e => {
   const req = e.request;
-  if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  // Firebase 로그인·동기화 요청은 손대지 않음
-  if (/googleapis\.com|firebaseio\.com|identitytoolkit|securetoken/.test(url.hostname)) return;
-
-  // 우리 앱 파일: 네트워크 우선, 안 되면 저장본
-  if (url.origin === location.origin) {
-    e.respondWith(
-      fetch(req).then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
-        return res;
-      }).catch(() => caches.match(req).then(r => r || caches.match('index.html')))
-    );
-    return;
+  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (req.mode === 'navigate' || req.destination === 'document') {
+    // 화면 파일: 인터넷이 되면 최신 파일, 안 되면 저장해 둔 파일
+    e.respondWith(fetch(req).then(r => { const copy = r.clone(); caches.open(VERSION).then(c => c.put(req, copy)); return r; })
+      .catch(() => caches.match(req).then(r => r || caches.match('./index.html'))));
+  } else {
+    e.respondWith(caches.match(req).then(r => r || fetch(req)));
   }
-
-  // 글꼴·Firebase 라이브러리(CDN): 저장본 우선
-  if (/gstatic\.com|jsdelivr\.net|fonts\.googleapis\.com/.test(url.hostname)) {
-    e.respondWith(
-      caches.match(req).then(hit => hit || fetch(req).then(res => {
-        if (res.ok || res.type === 'opaque') { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
-        return res;
-      }))
-    );
-  }
-});
-
-// 알림을 누르면 앱 창을 앞으로
-self.addEventListener('notificationclick', e => {
-  e.notification.close();
-  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-    for (const c of list) if ('focus' in c) return c.focus();
-    return self.clients.openWindow('./');
-  }));
 });

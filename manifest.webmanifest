@@ -1,13 +1,13 @@
 {
-  "name": "업무일지",
-  "short_name": "업무일지",
-  "description": "분기·월·주·일 업무와 반복업무를 관리하는 개인 업무일지",
+  "id": "./index.html",
+  "name": "신촌점 근무표",
+  "short_name": "근무표",
   "lang": "ko",
-  "start_url": "./",
+  "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#e6f3fc",
-  "theme_color": "#e6f3fc",
+  "background_color": "#f5f6f8",
+  "theme_color": "#2f6fed",
   "icons": [
     {
       "src": "icon-192.png",
